@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#fff9fa">
+<meta name="apple-mobile-web-app-capable" content="yes"><meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-title" content="사쿠랑">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none';img-src 'self';manifest-src 'self' data:;script-src 'unsafe-inline';style-src 'unsafe-inline';connect-src 'self';worker-src 'self';base-uri 'none';form-action 'none'">
+<link rel="icon" href="./icon-192.png"><link rel="apple-touch-icon" href="./icon-180.png">
+<title>사쿠랑</title>
+<style>
+*{box-sizing:border-box}[hidden]{display:none!important}
+html{font:17px/1.6 system-ui,'Apple SD Gothic Neo','Malgun Gothic',sans-serif;color:#482e39;background:#fff9fa;word-break:keep-all;-webkit-text-size-adjust:100%}
+body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:calc(24px + env(safe-area-inset-top)) 18px calc(24px + env(safe-area-inset-bottom))}
+main{width:min(100%,400px)}img{width:88px;height:88px;border-radius:24px;display:block;margin:0 auto 18px}
+h1{font-size:25px;line-height:1.35;letter-spacing:-.03em;text-align:center;margin:0 0 8px}p{margin:0 0 20px;text-align:center;color:#53655f}
+ol{margin:0 0 18px;padding:18px 18px 18px 40px;background:#ffedf2;border-radius:18px}li+li{margin-top:9px}
+label{display:block;font-weight:650;margin-bottom:7px}input,button{font:inherit;width:100%;min-height:54px;border-radius:15px;padding:12px 16px}
+input{border:1.5px solid #e3c3cd;background:#fff;color:inherit;margin-bottom:11px}button{border:0;background:#bf365f;color:#fff;font-weight:700;cursor:pointer}
+button.plain{background:none;color:#9d3758;font-weight:650;min-height:48px;margin-top:6px}button:disabled{opacity:.65}:focus-visible{outline:3px solid #3f78c4;outline-offset:2px}
+.bar{height:12px;background:#f6dde5;border-radius:9px;overflow:hidden;margin:4px 0 0}.bar i{display:block;height:100%;width:0;background:#bf365f;transition:width .3s}
+#note{min-height:1.6em;margin:14px 0 0;font-size:16px}footer{text-align:center;color:#66766f;font-size:13px;margin-top:34px}
+@media(prefers-reduced-motion:reduce){.bar i{transition:none}}
+</style></head><body><main>
+<img src="./icon-192.png" alt=""><h1 id="title">사쿠랑</h1><p id="lead">잠시만 기다려 주세요.</p>
+<ol id="steps" hidden></ol>
+<form id="ask" hidden><label for="link">받은 링크</label><input id="link" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="링크 전체를 붙여 넣어 주세요"><button>확인하기</button></form>
+<button id="main" type="button" hidden></button><button id="more" type="button" class="plain" hidden></button>
+<div class="bar" id="bar" role="progressbar" aria-label="학습 자료 저장" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
+<p id="note" role="status"></p><footer>© 2026 흔흔 Studio</footer></main>
+<script>
+// 코드에서 열쇠를 만들고, 공개 명단에서 내용 열쇠를 꺼낸다. 잠금 화면과 서비스 워커가 함께 쓴다.
+const Lock=(()=>{
+ const te=new TextEncoder(),hex=b=>Array.from(new Uint8Array(b),x=>x.toString(16).padStart(2,'0')).join('')
+ const un64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
+ const read=s=>(/(?:^|#)([0-9A-Za-z]{44})(?![0-9A-Za-z])/.exec(String(s||'').trim())||[])[1]||''
+ const db=()=>new Promise((ok,no)=>{const r=indexedDB.open('sakurang-lock',1);r.onupgradeneeded=()=>r.result.createObjectStore('k');r.onsuccess=()=>ok(r.result);r.onerror=()=>no(r.error)})
+ const use=async(mode,f)=>{const d=await db();try{return await new Promise((ok,no)=>{const t=d.transaction('k',mode),q=f(t.objectStore('k'));t.oncomplete=()=>ok(q.result);t.onerror=t.onabort=()=>no(t.error)})}finally{d.close()}}
+ const get=k=>use('readonly',s=>s.get(k)),put=(k,v)=>use('readwrite',s=>s.put(v,k)),keys=()=>use('readonly',s=>s.getAllKeys()),del=k=>use('readwrite',s=>s.delete(k))
+ async function derive(code){
+  const base=await crypto.subtle.importKey('raw',te.encode(code),'HKDF',false,['deriveBits','deriveKey']),how=info=>({name:'HKDF',hash:'SHA-256',salt:te.encode('sakurang-lock-v1'),info:te.encode(info)})
+  return {id:hex(await crypto.subtle.deriveBits(how('id'),base,128)),key:await crypto.subtle.deriveKey(how('wrap'),base,{name:'AES-GCM',length:256},false,['decrypt'])}
+ }
+ const open=(key,raw,aad)=>crypto.subtle.decrypt({name:'AES-GCM',iv:raw.subarray(0,12),additionalData:te.encode(aad)},key,raw.subarray(12))
+ // 코드가 명단에 없으면 {denied:true}. 연결 문제는 예외로 알린다.
+ async function enter(code,root){
+  const res=await fetch(new URL('access.json',root),{cache:'no-store',credentials:'same-origin'})
+  if(!res.ok)throw Error('network')
+  const book=await res.json(),me=await derive(code),mine=book.keys[me.id]
+  if(!mine)return {denied:true}
+  try{return {keyId:book.keyId,content:new Uint8Array(await open(me.key,un64(mine),'sakurang|'+book.keyId+'|'+me.id))}}catch{return {denied:true}}
+ }
+ return {read,get,put,keys,del,open,enter}
+})()
+
+// 아이폰 홈 화면 앱은 Safari와 저장 공간이 달라서, 이 기기의 설치 정보 안에만 코드를 넣어 다시 묻지 않게 한다. 서버로 보내지 않는다.
+function personalManifest(code){
+ const m={"id":"./","name":"사쿠랑 · 120일 일본어 챌린지","short_name":"사쿠랑","description":"글자를 읽고 쓰며 떠나는 120일 일본어 여행","lang":"ko","dir":"ltr","scope":"./","start_url":"./index.html","display":"standalone","background_color":"#fff9fa","theme_color":"#ffe2e9","icons":[{"src":"icon-192.png","sizes":"192x192","type":"image/png"},{"src":"icon-512.png","sizes":"512x512","type":"image/png"},{"src":"icon-512.png","sizes":"512x512","type":"image/png","purpose":"maskable"}]},at=s=>new URL(s,location.href.split('#')[0]).href
+ Object.assign(m,{id:at('./'),scope:at('./'),start_url:at('./index.html')+'#'+code,icons:m.icons.map(i=>({...i,src:at(i.src)}))})
+ document.querySelectorAll('link[rel=manifest]').forEach(x=>x.remove())
+ const l=document.createElement('link');l.rel='manifest';l.href='data:application/manifest+json,'+encodeURIComponent(JSON.stringify(m));document.head.append(l)
+}
+
+const SIZE=63,STAY='sakurang-v1:stay-in-browser'
+</script>
+<script>const $=id=>document.getElementById(id),here=location.href.split('#')[0],root=new URL('./',here).href
+const ua=navigator.userAgent,ios=/iPhone|iPad|iPod/.test(ua)||/Mac/.test(navigator.platform)&&navigator.maxTouchPoints>1,standalone=navigator.standalone===true||matchMedia('(display-mode: standalone)').matches
+const kakao=/KAKAOTALK/i.test(ua),inApp=kakao||/Instagram|FBAN|FBAV|NAVER\(|\bLine\/|DaumApps/.test(ua),browser=ios?'Safari':'Chrome'
+let code=Lock.read(location.hash),busy=false
+function show({title,lead,steps=[],ask=false,main,more,note=''}){
+ $('title').textContent=title;$('lead').textContent=lead;$('steps').hidden=!steps.length;$('steps').replaceChildren(...steps.map(s=>Object.assign(document.createElement('li'),{textContent:s})))
+ $('ask').hidden=!ask;for(const [id,b] of [['main',main],['more',more]]){$(id).hidden=!b;$(id).disabled=false;if(b){$(id).textContent=b[0];$(id).onclick=b[1]}}
+ $('bar').hidden=true;$('note').textContent=note
+}
+const copy=async()=>{try{await navigator.clipboard.writeText(here+'#'+code);$('note').textContent='링크를 복사했어요. '+browser+' 주소창에 붙여 넣어 주세요.'}catch{$('note').textContent='받은 메시지의 링크를 길게 눌러 복사해 주세요.'}}
+const askLink=note=>show({title:'받은 링크로 열어 주세요',lead:'사쿠랑은 초대받은 분만 쓸 수 있어요.',ask:true,note})
+const size=()=>'처음 한 번만 약 '+SIZE+'MB를 받아요. Wi‑Fi에서 받는 것을 권해요.'
+function progress(done,total){const n=Math.round(done*100/total);$('bar').hidden=false;$('bar').setAttribute('aria-valuenow',n);$('bar').firstChild.style.width=n+'%';$('note').textContent='학습 자료를 저장하고 있어요. '+n+'%'}
+async function begin(){
+ if(busy)return
+ if(!isSecureContext||!crypto?.subtle||!('serviceWorker' in navigator)||!window.caches||!window.indexedDB)return show({title:'이 화면에서는 열 수 없어요',lead:'일반 '+browser+' 창에서 링크를 다시 열어 주세요. 비공개 창에서는 저장이 되지 않아요.'})
+ busy=true
+ show({title:'사쿠랑을 준비하고 있어요',lead:size()+' 끝날 때까지 이 화면을 켜 두세요.',note:'링크를 확인하고 있어요.'})
+ const worker=navigator.serviceWorker;let reason=''
+ try{
+  // 오프라인이어도 이미 받은 앱이 있으면 서비스 워커가 바로 연다. 여기까지 온 것은 처음이거나 저장 공간이 지워진 때다.
+  const got=await Lock.enter(code,root)
+  if(got.denied){busy=false;return askLink('이 링크로는 들어갈 수 없어요. 링크가 잘리지 않았는지 보고, 계속 안 되면 보내 준 분에게 새 링크를 받아 주세요.')}
+  await Lock.put('code',code);await Lock.put('content:'+got.keyId,got.content)
+  const heard=e=>{if(e.data?.type==='saving')progress(e.data.done,e.data.total);if(e.data?.type==='lock-error')reason=e.data.reason}
+  worker.addEventListener('message',heard);worker.startMessages?.()
+  const reg=await worker.register('./sw.js',{scope:'./',updateViaCache:'none'}),next=reg.installing||reg.waiting
+  if(next)await new Promise((ok,no)=>{const look=()=>{if(next.state==='activated')ok();else if(next.state==='redundant')no(Error(reason||'network'))};next.addEventListener('statechange',look);look()})
+  if(!(await caches.match(new URL('index.html',root).href))?.headers.get('X-Sakurang-App')){
+   const answer=await new Promise(ok=>{const c=new MessageChannel();c.port1.onmessage=e=>ok(e.data);reg.active.postMessage({type:'fill'},[c.port2])})
+   if(!answer.ok)throw Error(answer.reason||'network')
+  }
+  progress(1,1);$('note').textContent='준비가 끝났어요.'
+  for(let i=0;i<50&&!worker.controller;i++)await new Promise(r=>setTimeout(r,100))
+  location.reload()
+ }catch(e){
+  busy=false;const full=(reason||e?.message)==='space'||e?.name==='QuotaExceededError'
+  show({title:full?'저장 공간이 부족해요':'잠시 멈췄어요',lead:full?'사진이나 앱을 정리해 여유 공간을 만든 뒤 다시 눌러 주세요.':'인터넷 연결을 확인하고 다시 눌러 주세요. 받은 곳부터 이어서 저장해요.',main:['이어서 받기',begin]})
+ }
+}
+async function start(){
+ if(!code){try{code=await Lock.get('code')||''}catch{}
+  // 새로고침으로 잠금 화면이 다시 보인 경우: 이미 받은 앱으로 돌아간다.
+  if(code&&!inApp&&!(ios&&!standalone&&!navigator.serviceWorker?.controller))return begin()}
+ if(!code)return askLink(location.hash.length>1?'링크가 중간에 잘린 것 같아요. 받은 링크 전체를 붙여 넣어 주세요.':'')
+ if(inApp)return show({title:browser+'에서 열어 주세요',lead:'이 화면에서는 설치할 수 없어요. '+(kakao?'':'메뉴에서 ‘다른 브라우저로 열기’를 누르거나 링크를 복사해 주세요.'),main:kakao?[browser+'에서 열기',()=>{location.href='kakaotalk://web/openExternal?url='+encodeURIComponent(here+'#'+code)}]:['링크 복사',copy],more:kakao?['링크 복사',copy]:null})
+ if(ios&&!standalone&&localStorageGet()!=='1'){
+  personalManifest(code)
+  if(!Lock.read(location.hash))history.replaceState(null,'','#'+code)
+  return show({title:'먼저 홈 화면에 추가해 주세요',lead:'그다음부터는 사쿠랑 아이콘으로 열면 돼요.',steps:['Safari의 공유 버튼을 눌러요. 안 보이면 ⋯ 메뉴 안에 있어요.','‘홈 화면에 추가’를 누르고, ‘웹 앱으로 열기’가 보이면 켜 두세요.','새로 생긴 사쿠랑 아이콘을 눌러요.'],more:['설치하지 않고 Safari에서 쓰기',()=>{try{localStorage.setItem(STAY,'1')}catch{}begin()}]})
+ }
+ if(standalone)return begin()
+ show({title:'사쿠랑에 초대받으셨어요',lead:'가입이나 로그인 없이 바로 일본어를 배울 수 있어요. '+size(),main:['시작하기',begin]})
+}
+const localStorageGet=()=>{try{return localStorage.getItem(STAY)}catch{return null}}
+$('ask').addEventListener('submit',e=>{e.preventDefault();const c=Lock.read($('link').value);if(!c){$('note').textContent='링크의 # 뒤쪽까지 전부 붙여 넣어 주세요.';return $('link').focus()}code=c;if(ios&&!standalone||inApp)start();else begin()})
+addEventListener('hashchange',()=>{const c=Lock.read(location.hash);if(c&&!busy&&c!==code){code=c;start()}})
+start()
+</script>
+</body></html>

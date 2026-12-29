@@ -1,0 +1,31 @@
+{
+  "id": "./",
+  "name": "사쿠랑 · 120일 일본어 챌린지",
+  "short_name": "사쿠랑",
+  "description": "글자를 읽고 쓰며 떠나는 120일 일본어 여행",
+  "lang": "ko",
+  "dir": "ltr",
+  "scope": "./",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#fff9fa",
+  "theme_color": "#ffe2e9",
+  "icons": [
+    {
+      "src": "icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}
